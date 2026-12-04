@@ -11,7 +11,7 @@ On an Android phone, open that address in Chrome, then use the three-dot menu �
 - **Practice** — a daily routine with quests, XP and ranks, from Novice to World-class.
 - **Roadmap** — seven stages from first rep to a voice of your own, with automatic milestones and an arsenal of 72 techniques from theatre, broadcasting, comedy, rhetoric, sales and negotiation, sport psychology and research.
 - **Gym** — live coaching from your microphone and camera (volume, pitch, pauses, words per minute, automatic filler detection), nine training games, and six *Persuade & spar* drills: Objection Dojo, Comeback Sparring, Question Ladder, Pitch & Close, Metaphor Forge and Cue Detective.
-- **Cards** — 91 spaced-repetition flashcards.
+- **Memory** — 91 cards on an FSRS schedule, with four ways of being asked that get harder as a card settles in: say it aloud, fill the gaps, write it from memory, then name it from the idea alone. Includes recall statistics, a due-date forecast and your own linking images for the cards that keep slipping.
 - **Program** — an optional 12-week programme you can switch on or off.
 - **Drills, Progress, Sources** — the practice library, your charts, and credit to every author the material came from.
 

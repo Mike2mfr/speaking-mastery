@@ -185,6 +185,21 @@ select{background:var(--card2);color:var(--txt);border:1px solid var(--line);bor
  .node{width:48px}.node .c{width:38px;height:38px;font-size:.9rem}.node span{font-size:.6rem}.link{flex-basis:8px}
 }
 
+/* ---- memory engine ---- */
+.memrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.memstat{flex:1;min-width:76px;background:var(--card2,#1b1e26);border:1px solid var(--line);border-radius:10px;padding:8px 6px;text-align:center}
+.memstat b{display:block;font-size:1.3rem;line-height:1.1;color:var(--acc)}
+.memstat span{font-size:.68rem;color:var(--mut)}
+.chip.mode{background:rgba(107,124,255,.14);border-color:rgba(107,124,255,.4);color:#aab4ff}
+.chip.ok{background:rgba(52,199,120,.14);border-color:rgba(52,199,120,.45);color:#5fd49a}
+.cz{display:inline-block;min-width:34px;border-bottom:2px solid var(--acc);color:var(--acc);letter-spacing:1px}
+.typed{margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card2,#1b1e26)}
+.typed .miss{background:rgba(255,92,92,.16);border-radius:4px;padding:1px 5px;margin:0 2px;display:inline-block}
+.typed .ok,p.small.ok{color:#5fd49a}
+.pbar{margin:10px 0}
+.pbar .track{height:7px;border-radius:4px;background:var(--line);overflow:hidden;margin-top:5px}
+.pbar .track i{display:block;height:100%;background:var(--acc);border-radius:4px}
+
 </style>
 </head>
 <body>
@@ -725,11 +740,12 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(
  case'x-forge':{const v=$('#fg-l').value.trim();if(!v){toast('Write a line first');break}S.lines.push({t:v,f:C.figures[ui.ff][0],d:today()});save();hook('line');addXP(10,'line');gForge();break}
  case'x-ldel':S.lines.splice(+t.dataset.i,1);save();gForge();break;
  case'x-cshow':ui.cshow=true;render();break;case'x-grade':grade(+t.dataset.v);break;
- case'x-cardmore':{const d=today();S.cardNew[d]=(S.cardNew[d]||0)-5;save();ui.cq=cardQueue();render();break}
+ case'x-cardmore':{const d=today();S.cardNew[d]=Math.max(0,(S.cardNew[d]||0)-5);save();ui.cq=cardQueue();render();break}
  }});
 document.addEventListener('input',e=>{const t=e.target;if(t.dataset.act==='x-zone'){const a=+$('#z0').value,b=+$('#z1').value;S.zone=[Math.min(a,b-4),Math.max(b,a+4)];save();$('#zl').textContent=S.zone[0];$('#zh').textContent=S.zone[1];const z=document.querySelector('#vz-m')&&document.querySelector('.meter .zone');if(z){z.style.left=(S.zone[0]+60)/55*100+'%';z.style.width=(S.zone[1]-S.zone[0])/55*100+'%'}}});
 document.addEventListener('keydown',e=>{const tag=(e.target.tagName||'').toLowerCase();if(tag==='input'||tag==='textarea'||tag==='select'||e.metaKey||e.ctrlKey||e.altKey)return;
  if($('#ov').classList.contains('on')){if(e.key==='Escape')closeSheet();return}
+ const _tg=(e.target&&e.target.tagName||'').toLowerCase();if(_tg==='textarea'||_tg==='input')return;
  if(S.tab==='cards'){if(e.key===' '&&!ui.cshow){e.preventDefault();ui.cshow=true;render();return}if(['1','2','3','4'].includes(e.key)){if(ui.cshow)grade(+e.key-1);return}}
  const n=parseInt(e.key);if(n>=1&&n<=TABS.length){S.tab=TABS[n-1][0];save();render();window.scrollTo(0,0)}});
 
@@ -853,6 +869,13 @@ function synMerge(mine,theirs){
  // the programme position: keep the furthest
  const pa=mine.pos||[1,1],pb=theirs.pos||[1,1];
  o.pos=(pb[0]>pa[0]||(pb[0]===pa[0]&&pb[1]>pa[1]))?pb:pa;
+ // study settings, linking images and review history
+ const ma=mine.mem||{},ta=theirs.mem||{};
+ o.mem=Object.assign({},ta,ma);
+ o.mem.palace=Object.assign({},ta.palace||{},ma.palace||{});
+ o.mem.modes=Object.assign({},ta.modes||{},ma.modes||{});
+ const seenL=new Set(),logs=[].concat(ta.log||[],ma.log||[]).filter(x=>{const k=x.d+'|'+x.id+'|'+x.g;if(seenL.has(k))return false;seenL.add(k);return true});
+ o.mem.log=logs.slice(-3000);
  o.prog=!!(mine.prog||theirs.prog);
  o.one=mine.one||theirs.one||'';
  if(theirs.started&&(!mine.started||theirs.started<mine.started))o.started=theirs.started;
@@ -908,6 +931,304 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(
 }});
 document.addEventListener('change',e=>{const t=e.target;if(t.id==='syn-file'&&t.files&&t.files[0]){
  const f=new FileReader();f.onload=()=>synApply('merge',String(f.result));f.readAsText(t.files[0])}});
+
+/* ================= LONG-TERM RECALL ENGINE =================
+   FSRS scheduling + escalating retrieval difficulty + linking images.
+   Replaces the earlier SM-2 card system. */
+const FS_W=[0.4872,1.4003,3.7145,13.8206,5.1618,1.2298,0.8975,0.031,1.6474,0.1367,1.0461,2.1072,0.0793,0.3246,1.587,0.2272,2.8755];
+const FS_DECAY=-0.5, FS_FACTOR=19/81, FS_MAXI=365;
+const DAY=86400000;
+const clampD=d=>Math.min(10,Math.max(1,d));
+function fsR(t,s){return Math.pow(1+FS_FACTOR*t/Math.max(s,.01),FS_DECAY)}
+function fsI(s,ret){return Math.max(1,Math.min(FS_MAXI,Math.round(s/FS_FACTOR*(Math.pow(ret,1/FS_DECAY)-1))))}
+function fsD0(g){return clampD(FS_W[4]-(g-3)*FS_W[5])}
+function fsNextD(d,g){const dd=d+(-FS_W[6]*(g-3))*(10-d)/9;return clampD(FS_W[7]*fsD0(4)+(1-FS_W[7])*dd)}
+function fsSrecall(d,s,r,g){
+ const hard=g===2?FS_W[15]:1, easy=g===4?FS_W[16]:1;
+ return s*(1+Math.exp(FS_W[8])*(11-d)*Math.pow(s,-FS_W[9])*(Math.exp(FS_W[10]*(1-r))-1)*hard*easy)}
+function fsSforget(d,s,r){
+ return FS_W[11]*Math.pow(d,-FS_W[12])*(Math.pow(s+1,FS_W[13])-1)*Math.exp(FS_W[14]*(1-r))}
+
+/* ---- settings and state ---- */
+const MEM_DEF={ret:.9,newMax:10,sessMax:60,modes:{say:1,type:1,cloze:1,rev:1},steps:[1,10]};
+function memCfg(){if(!S.mem)S.mem=JSON.parse(JSON.stringify(MEM_DEF));
+ const m=S.mem;
+ if(!m.modes||typeof m.modes!=='object'||!Object.keys(m.modes).some(k=>m.modes[k]))m.modes=Object.assign({},MEM_DEF.modes);
+ if(!Array.isArray(m.steps)||!m.steps.length||m.steps.some(x=>typeof x!=='number'))m.steps=MEM_DEF.steps.slice();
+ ['ret','newMax','sessMax'].forEach(k=>{if(typeof m[k]!=='number'||!isFinite(m[k]))m[k]=MEM_DEF[k]});
+ m.log=m.log||[];m.palace=m.palace||{};return m}
+const LOCKED_DAYS=180;
+function isLocked(s){return !!s&&s.st==='rev'&&(s.ivl||0)>=LOCKED_DAYS&&(s.good||0)>=3}
+/* migrate old SM-2 cards once */
+function memMigrate(){const m=memCfg();if(m.mig)return;
+ Object.keys(S.cards||{}).forEach(id=>{const c=S.cards[id];if(c&&c.s===undefined){
+  const ivl=Math.max(1,c.ivl||1);
+  const due=c.due||today(),last=new Date(Date.parse(due)-ivl*DAY);
+  const lastS=isNaN(last)?today():last.getFullYear()+'-'+String(last.getMonth()+1).padStart(2,'0')+'-'+String(last.getDate()).padStart(2,'0');
+  S.cards[id]={s:ivl,d:clampD(6.5-((c.ef||2.5)-1.3)*2),st:'rev',step:0,n:c.n||0,lap:0,good:0,due:due,last:lastS,ivl:ivl}}});
+ m.mig=1;save()}
+
+/* ---- scheduling ---- */
+function memElapsed(s){if(!s||!s.last)return 0;return Math.max(0,(Date.parse(today())-Date.parse(s.last))/DAY)}
+function memGrade(id,g,dry){        // g: 1 Again, 2 Hard, 3 Good, 4 Easy
+ const m=memCfg(),d=today(),now=Date.now();let s=S.cards[id];
+ if(s)s=JSON.parse(JSON.stringify(s));
+ if(!s){s={s:0,d:0,st:'new',step:0,n:0,lap:0,good:0,due:d,last:d,ivl:0};if(!dry)S.cardNew[d]=(S.cardNew[d]||0)+1}
+ const fresh=s.st==='new'||!s.s;
+ if(fresh){s.s=FS_W[g-1];s.d=fsD0(g)}
+ else{const t=memElapsed(s),r=fsR(t,s.s);
+  if(g===1){s.lap=(s.lap||0)+1;s.good=0;s.s=Math.max(.1,Math.min(s.s,fsSforget(s.d,s.s,r)))}
+  else{s.good=(s.good||0)+1;s.s=Math.max(.1,fsSrecall(s.d,s.s,r,g))}
+  s.d=fsNextD(s.d,g)}
+ s.n=(s.n||0)+1;s.last=d;
+ // learning / relearning steps keep the card inside today's session
+ if(g===1){s.st=s.st==='new'?'lrn':'rel';s.step=0;s.dueT=now+m.steps[0]*60000;s.ivl=0;s.due=d}
+ else if(s.st==='new'||s.st==='lrn'||s.st==='rel'){
+  if(g===4||s.step>=m.steps.length-1){s.st='rev';s.step=0;delete s.dueT;s.ivl=fsI(s.s,m.ret);s.due=isoAdd(s.ivl)}
+  else{s.step=(s.step||0)+1;s.dueT=now+m.steps[Math.min(s.step,m.steps.length-1)]*60000;s.ivl=0;s.due=d;s.st=s.st==='new'?'lrn':s.st}}
+ else{const base=fsI(s.s,m.ret);let h=0;for(const ch of id)h=(h*31+ch.charCodeAt(0))%9973;
+  const fz=base>4?Math.round(base*(((h+s.n*7)%11)/100-.05)):0;
+  s.ivl=Math.max(1,base+fz);delete s.dueT;s.due=isoAdd(s.ivl)}
+ if(dry)return s;
+ S.cards[id]=s;
+ m.log.push({d:d,id:id,g:g,i:S.cards[id]&&S.cards[id].ivl||0});if(m.log.length>3000)m.log=m.log.slice(-2000);
+ return s}
+
+/* ---- the queue: due reviews, then learning cards, then new, interleaved by category ---- */
+function cardQueue(){
+ memMigrate();const m=memCfg(),d=today(),now=Date.now();
+ const due=[],lrn=[],fresh=[];
+ C.cards.forEach(c=>{const s=S.cards[c.id];
+  if(!s){fresh.push(c.id);return}
+  if(!s.due&&!s.dueT){due.push(c.id);return}            // started but its schedule is missing: show it now
+  if(s.st==='new'&&!s.n){fresh.push(c.id);return}
+  if(s.dueT){if(s.dueT<=now+30000)lrn.push(c.id);return}
+  if(s.due<=d)due.push(c.id)});
+ due.sort((a,b)=>{const x=S.cards[a],y=S.cards[b];return (y.d||5)-(x.d||5)});   // hardest first
+ const nl=Math.max(0,m.newMax-(S.cardNew[d]||0));
+ const q=interleave(due.concat(lrn)).concat(fresh.slice(0,nl));
+ return q.slice(0,Math.max(5,m.sessMax))}
+function interleave(ids){                 // avoid two cards from one category in a row
+ const by={};ids.forEach(i=>{const c=C.cards.find(x=>x.id===i);const k=(c&&c.c)||'x';(by[k]=by[k]||[]).push(i)});
+ const keys=Object.keys(by),out=[];let guard=0;
+ while(out.length<ids.length&&guard++<5000){
+  keys.sort((a,b)=>by[b].length-by[a].length);
+  let placed=false;
+  for(const k of keys){if(!by[k].length)continue;
+   const last=out[out.length-1],lc=last&&C.cards.find(x=>x.id===last);
+   if(lc&&lc.c===k&&keys.some(o=>o!==k&&by[o].length))continue;
+   out.push(by[k].shift());placed=true;break}
+  if(!placed)break}
+ return out}
+
+/* ---- retrieval mode: harder the better you know it ---- */
+const STOP=new Set('the a an and or but of to in on for with your you it is are be as at by from that this they them their when what which who how why not no do does so if then than into out up down over under more most less least own same can will just'.split(' '));
+function keyWords(t){return (t||'').toLowerCase().replace(/[^a-z0-9' ]/g,' ').split(/\s+/).filter(w=>w.length>3&&!STOP.has(w))}
+function memModeFor(id){
+ const m=memCfg(),s=S.cards[id],on=k=>m.modes[k];
+ const avail=['say','type','cloze','rev'].filter(on);
+ if(!avail.length)return 'say';
+ if(!s||!s.n||s.st!=='rev')return on('say')?'say':avail[0];
+ const ivl=s.ivl||0;
+ let pool;
+ if(ivl<7)pool=['say','cloze'];
+ else if(ivl<30)pool=['cloze','type'];
+ else pool=['type','rev'];
+ pool=pool.filter(on);if(!pool.length)pool=avail;
+ const seed=(s.n||0)+id.length;
+ return pool[seed%pool.length]}
+function clozeOf(c){
+ const words=(c.b||'').split(/(\s+)/);
+ const idx=[];words.forEach((w,i)=>{const p=w.replace(/[^\p{L}\p{N}'-]/gu,'');if(p.length>5&&!STOP.has(p.toLowerCase()))idx.push(i)});
+ if(idx.length<2)return null;
+ const seed=(S.cards[c.id]&&S.cards[c.id].n||0);
+ const want=Math.max(2,Math.min(4,Math.round(idx.length/4)));const pick=new Set();
+ let step=1;for(const cand of [7,5,3,11,2]){if(idx.length%cand!==0){step=cand;break}}
+ for(let k=0,guard=0;pick.size<want&&guard<80;k++,guard++)pick.add(idx[(seed*3+k*step+1)%idx.length]);
+ const hidden=[];const out=words.map((w,i)=>{if(!pick.has(i))return esc(w);
+  hidden.push(w.trim());
+  return `<span class="cz">${'·'.repeat(Math.max(3,Math.min(10,w.trim().length)))}</span>`});
+ return {html:out.join(''),words:hidden}}
+let DF=null;                                   // how common each word is across the whole deck
+function df(){if(DF)return DF;DF={};C.cards.forEach(c=>{new Set(keyWords(c.b+' '+c.f)).forEach(w=>DF[w]=(DF[w]||0)+1)});return DF}
+function typedScore(typed,target){
+ const d=df(),got=[...new Set(keyWords(typed))];
+ const near=(x,y)=>{const n=Math.min(4,Math.min(x.length,y.length));return x.slice(0,n)===y.slice(0,n)};
+ const pickFrom=txt=>{const all=[...new Set(keyWords(txt))];
+  return all.sort((x,y)=>((d[x]||1)-(d[y]||1))||(y.length-x.length)).slice(0,5)};
+ const fm=/^[\s\S]*?[.!?](\s|$)/.exec(target||'');const first=(fm?fm[0]:(target||''))||'';
+ const sets=[pickFrom(first),pickFrom(target||'')].filter(w=>w.length);
+ if(!sets.length)return {pct:null,hit:[],miss:[],sug:null};
+ let best=null;
+ sets.forEach(want=>{
+  const hit=want.filter(w=>got.some(g=>g===w||near(g,w)));
+  const pct=Math.round(hit.length/want.length*100);
+  if(!best||pct>best.pct)best={pct:pct,hit:hit,miss:want.filter(w=>!hit.includes(w))}});
+ best.sug=best.pct>=60?2:best.pct>=30?1:0;
+ return best}
+
+/* ---- stats ---- */
+function memStats(){
+ const m=memCfg(),live=new Set(C.cards.map(c=>c.id)),ids=Object.keys(S.cards||{}).filter(id=>live.has(id));
+ let mature=0,young=0,locked=0,leech=[];
+ ids.forEach(id=>{const s=S.cards[id];if(!s)return;
+  if(isLocked(s))locked++;
+  if(s.st==='rev'&&(s.ivl||0)>=21)mature++;else if(s.n)young++;
+  if((s.lap||0)>=6)leech.push(id)});
+ const rec=m.log.slice(-400),ok=rec.filter(x=>x.g>1).length;
+ const matLog=m.log.slice(-800).filter(x=>(x.i!==undefined?x.i:((S.cards[x.id]||{}).ivl||0))>=21);
+ return {total:C.cards.length,seen:ids.length,mature:mature,young:young,locked:locked,leech:leech,
+  acc:rec.length?Math.round(ok/rec.length*100):null,
+  matAcc:matLog.length>20?Math.round(matLog.filter(x=>x.g>1).length/matLog.length*100):null,
+  reviews:m.log.length}}
+function memForecast(n){
+ const out=new Array(n).fill(0),d0=Date.parse(today());
+ Object.keys(S.cards||{}).forEach(id=>{const s=S.cards[id];if(!s||s.dueT)return;
+  const k=Math.round((Date.parse(s.due)-d0)/DAY);if(k>=0&&k<n)out[k]++;else if(k<0)out[0]++});
+ return out}
+function barChart(vals,label){
+ const W=320,H=72,mx=Math.max(1,...vals),bw=W/vals.length;
+ const bars=vals.map((v,i)=>`<rect x="${(i*bw+1).toFixed(1)}" y="${(H-8-(v/mx)*(H-18)).toFixed(1)}" width="${(bw-2).toFixed(1)}" height="${((v/mx)*(H-18)).toFixed(1)}" rx="1.5" fill="${i===0?'var(--acc)':'var(--acc2,#6b7cff)'}" opacity="${i===0?1:.65}"/>`).join('');
+ return `<div class="small mut">${label}</div><svg viewBox="0 0 ${W} ${H}" style="width:100%;height:72px" role="img" aria-label="${label}">${bars}<line x1="0" y1="${H-8}" x2="${W}" y2="${H-8}" stroke="var(--line)" stroke-width="1"/></svg>`}
+
+/* ---- the Cards screen ---- */
+function vCards(){
+ memMigrate();const m=memCfg();
+ const q=ui.cq||(ui.cq=cardQueue()),st=memStats();
+ const head=`<div class="card hi"><div class="eyebrow">Built for long-term recall</div><h1 style="margin:4px 0">Memory</h1>
+  <p class="mut">Each card comes back just before you would forget it, and the way it asks gets harder as you get better: say it aloud, fill the gaps, write it from memory, then name it from the idea alone.</p>
+  <div class="memrow">
+   <div class="memstat"><b>${st.locked}</b><span>locked in</span></div>
+   <div class="memstat"><b>${st.mature}</b><span>mature</span></div>
+   <div class="memstat"><b>${st.young}</b><span>learning</span></div>
+   <div class="memstat"><b>${st.total-st.seen}</b><span>not started</span></div>
+  </div>
+  <div class="row wrapx" style="margin-top:8px"><button class="btn sm" data-act="x-memstats">Statistics</button><button class="btn sm" data-act="x-memset">Study settings</button><button class="btn sm" data-act="x-palace">Linking images</button></div></div>`;
+ if(!q.length)return head+`<div class="card celebrate"><div class="big">🧠</div><h2>Nothing due</h2>
+  <p class="mut">Come back tomorrow: being made to wait is what builds the memory. ${st.matAcc!==null?`Your recall on mature cards is <b>${st.matAcc}%</b>.`:''}</p>
+  <div class="row wrapx" style="justify-content:center"><button class="btn" data-act="x-cardmore">Learn 5 new cards now</button><button class="btn" data-act="x-memahead">Review ahead</button></div></div>`;
+ const c=C.cards.find(x=>x.id===q[0]);if(!c){ui.cq=null;return head}
+ const s=S.cards[c.id],mode=ui.cmode||(ui.cmode=memModeFor(c.id)),sh=ui.cshow;
+ const tag=s?(isLocked(s)?'<span class="chip ok">locked in</span>':s.ivl?`<span class="chip">${s.ivl}d interval</span>`:'<span class="chip">learning</span>'):'<span class="chip">new</span>';
+ const MODEN={say:'Say it out loud',type:'Type what you remember',cloze:'Fill the gaps',rev:'Name it'};
+ let body='';
+ if(mode==='rev')body=`<div class="flash"><div class="small mut">Which technique or idea is this?</div><div class="face" style="font-size:1.05rem;font-weight:500">${esc(c.b)}</div>${sh?`<div class="back"><b>${esc(c.f)}</b></div>`:''}</div>`;
+ else if(mode==='cloze'){const cz=clozeOf(c);
+  if(!cz){ui.cmode='say';return vCards()}
+  body=`<div class="flash"><div class="face">${esc(c.f)}</div><div class="back" style="opacity:1">${sh?esc(c.b):cz.html}</div></div>`}
+ else if(mode==='type')body=`<div class="flash"><div class="face">${esc(c.f)}</div>${sh?`<div class="back">${esc(c.b)}</div>`:''}</div>
+  ${sh?(ui.ctyped?`<div class="typed">${ui.ctypedHTML||''}</div>`:''):`<textarea id="c-typed" placeholder="Write the answer from memory, then check" style="height:84px"></textarea>
+   <button class="btn pri" style="width:100%;margin-top:6px" data-act="x-ccheck">Check my answer</button>`}`;
+ else body=`<div class="flash"><div class="face">${esc(c.f)}</div>${sh?`<div class="back">${esc(c.b)}</div>`:''}</div>`;
+ const img=memCfg().palace[c.id];
+ return head+`<div class="card"><div class="row between wrapx"><span class="chip">${esc(c.c)}</span><span class="chip mode">${MODEN[mode]}</span><span class="small mut">${q.length} left</span></div>
+ ${body}
+ ${sh?`${img?`<p class="small mut" style="margin-top:6px">Your image: ${esc(img)}</p>`:''}
+  <div class="grade"><button class="g0" data-act="x-grade" data-v="0">Again</button><button class="g1" data-act="x-grade" data-v="1">Hard</button><button class="g2" data-act="x-grade" data-v="2">Good</button><button class="g3" data-act="x-grade" data-v="3">Easy</button></div>
+  <div class="row between wrapx" style="margin-top:6px"><span class="small mut">${gradePreview(c.id)}</span><button class="btn sm" data-act="x-palace1" data-id="${c.id}">${img?'Edit image':'Add a linking image'}</button></div>`
+ :`${mode==='type'?'':`<button class="btn pri" style="width:100%" data-act="x-cshow">Show answer <span class="kbd">space</span></button>`}
+  <p class="small mut" style="text-align:center;margin-top:6px">${mode==='say'?'Say the whole answer out loud before you look. Speaking it is the strongest form of recall for this app.':mode==='rev'?'Name it before you look.':mode==='cloze'?'Fill every gap in your head first.':'Write it from memory. Close is fine: you grade yourself.'}</p>`}
+ <div class="row between wrapx" style="margin-top:4px">${tag}<span class="small mut">${s&&s.lap>=6?'⚠︎ This one keeps slipping. Try the Edit image button.':''}</span></div></div>`}
+function fmtWhen(r){
+ if(r.dueT){const mn=Math.max(1,Math.round((r.dueT-Date.now())/60000));return mn+' min'}
+ if(!r.ivl)return 'today';
+ if(r.ivl>=365)return (r.ivl/365).toFixed(1).replace('.0','')+' yr';
+ if(r.ivl>=60)return Math.round(r.ivl/30)+' mo';
+ return r.ivl+' d'}
+function gradePreview(id){
+ return 'Next: '+[1,2,3,4].map(g=>fmtWhen(memGrade(id,g,true))).join(' · ')}
+function grade(v){
+ const q=ui.cq,id=q[0],g=v+1;
+ const s=memGrade(id,g);
+ ensure();if(!S.cardSeen.ids[id]){S.cardSeen.ids[id]=1;S.cardsDone++;hook('cards');if(S.cardsDone%5===0)addXP(10,'cards')}
+ if(isLocked(s)&&!S.lockedSeen)S.lockedSeen={};
+ if(isLocked(s)&&!S.lockedSeen[id]){S.lockedSeen[id]=1;addXP(15,'card locked in');ding(2)}
+ q.shift();if(g===1)q.push(id);
+ save();ui.cshow=false;ui.cmode=null;ui.ctyped=null;ui.ctypedHTML=null;
+ if(!q.length)ui.cq=cardQueue();
+ render()}
+
+/* ---- sheets: stats, settings, linking images ---- */
+function memStatsSheet(){
+ const st=memStats(),f=memForecast(21);
+ const cats={};C.cards.forEach(c=>{const s=S.cards[c.id];const k=c.c||'Other';cats[k]=cats[k]||{n:0,l:0};cats[k].n++;if(isLocked(s))cats[k].l++});
+ openSheet(`<div class="row between"><h2>Memory statistics</h2><button class="icon-btn" data-act="close" aria-label="Close">&#10005;</button></div>
+ <div class="card"><div class="memrow">
+  <div class="memstat"><b>${st.reviews}</b><span>reviews</span></div>
+  <div class="memstat"><b>${st.acc===null?'—':st.acc+'%'}</b><span>recall, all cards</span></div>
+  <div class="memstat"><b>${st.matAcc===null?'—':st.matAcc+'%'}</b><span>recall, mature</span></div>
+  <div class="memstat"><b>${st.locked}</b><span>locked in</span></div></div>
+  <p class="small mut">A card counts as <b>locked in</b> once you have answered it correctly three times running and the schedule has stretched past ${LOCKED_DAYS} days, meaning it is estimated to still be there six months later. Mature recall between 85% and 92% means the spacing is about right: much higher and you are reviewing too often to be efficient, much lower and the gaps are too long.</p></div>
+ <div class="card">${barChart(f,'Cards due over the next three weeks')}<p class="small mut">Today is the first bar. Flat is healthy; a spike means a big batch was learned on one day and will keep arriving together.</p></div>
+ <div class="card"><h3>By category</h3>${Object.keys(cats).sort().map(k=>{const c=cats[k],p=Math.round(c.l/c.n*100);
+  return `<div class="pbar"><div class="row between"><span>${esc(k)}</span><span class="small mut">${c.l} / ${c.n} locked in</span></div><div class="track"><i style="width:${p}%"></i></div></div>`}).join('')}</div>
+ ${st.leech.length?`<div class="card"><h3>Cards that keep slipping</h3><p class="small mut">Six or more lapses. These are usually badly worded rather than hard: give each one a vivid linking image, or split it into two smaller facts.</p>
+  ${st.leech.slice(0,8).map(id=>{const c=C.cards.find(x=>x.id===id);return c?`<div class="row between wrapx" style="margin:6px 0"><span>${esc(c.f)}</span><button class="btn sm" data-act="x-palace1" data-id="${id}">Add an image</button></div>`:''}).join('')}</div>`:''}`)}
+function memSetSheet(){
+ const m=memCfg();
+ const r=Math.round(m.ret*100);
+ openSheet(`<div class="row between"><h2>Study settings</h2><button class="icon-btn" data-act="close" aria-label="Close">&#10005;</button></div>
+ <div class="card"><h3>How well do you want to remember?</h3>
+  <p class="small mut">The target chance of recalling a card when it comes back. Higher means shorter gaps and more reviews a day for the same material.</p>
+  <div class="row wrapx">${[[0.85,'85%','Efficient'],[0.9,'90%','Balanced'],[0.95,'95%','Near-perfect'],[0.97,'97%','Exam level']].map(([v,l,n])=>
+   `<button class="chip ${Math.abs(m.ret-v)<.005?'on':''}" data-act="x-memret" data-v="${v}">${l} · ${n}</button>`).join('')}</div>
+  <p class="small mut" style="margin-top:8px">At ${r}%, a card the model rates as six-month strong comes back about every ${fsI(180,m.ret)} days. Going from 90% to 97% multiplies the daily workload by roughly three to four for a few extra points of recall, so only choose it if you have a date to be ready for.</p></div>
+ <div class="card"><h3>Daily load</h3>
+  <div class="row between"><span>New cards a day</span><span><button class="btn sm" data-act="x-memn" data-v="-5">−</button> <b>${m.newMax}</b> <button class="btn sm" data-act="x-memn" data-v="5">+</button></span></div>
+  <div class="row between" style="margin-top:8px"><span>Most cards in one session</span><span><button class="btn sm" data-act="x-mems" data-v="-20">−</button> <b>${m.sessMax}</b> <button class="btn sm" data-act="x-mems" data-v="20">+</button></span></div>
+  <p class="small mut">Each new card you start today costs you somewhere around five to ten reviews over the next year. Ten new a day is a sustainable pace.</p></div>
+ <div class="card"><h3>How cards ask you</h3><p class="small mut">Harder forms of recall build stronger memories. The app picks the form by how well you know each card; switch off any you dislike.</p>
+  ${[['say','Say it out loud','Recall it aloud, then reveal. Best for a speaking app.'],['type','Type what you remember','Free recall and written proof. The strongest test.'],['cloze','Fill the gaps','Key words blanked out of the answer.'],['rev','Name it','You see the idea and must name the technique.']].map(([k,n,d])=>
+   `<div class="row between wrapx" style="margin:8px 0"><span><b>${n}</b><br><span class="small mut">${d}</span></span><button class="chip ${m.modes[k]?'on':''}" data-act="x-memmode" data-k="${k}">${m.modes[k]?'On':'Off'}</button></div>`).join('')}</div>
+ <div class="card"><h3>Reset a card</h3><p class="small mut">If something has gone stale, you can put every card back to the start. Your XP and badges are not affected.</p>
+  <button class="btn" data-act="x-memreset">Reset all scheduling</button></div>`)}
+function palaceSheet(id){
+ const m=memCfg();
+ if(id){const c=C.cards.find(x=>x.id===id);if(!c)return;
+  openSheet(`<div class="row between"><h2>Linking image</h2><button class="icon-btn" data-act="close" aria-label="Close">&#10005;</button></div>
+  <div class="card"><p class="small mut">Memory holds pictures far better than sentences. Invent one absurd, moving, physical scene that contains the idea, and write it down in your own words. The stranger it is, the better it sticks.</p>
+   <div class="flash"><div class="face">${esc(c.f)}</div><div class="back">${esc(c.b)}</div></div>
+   <textarea id="pal-t" placeholder="For example: a giant funnel over a stage, questions pouring in at the top and one tiny answer dripping out" style="height:90px">${esc(m.palace[id]||'')}</textarea>
+   <div class="row wrapx" style="margin-top:8px"><button class="btn pri" data-act="x-palsave" data-id="${id}">Save image</button>${m.palace[id]?`<button class="btn" data-act="x-paldel" data-id="${id}">Remove</button>`:''}</div></div>`);return}
+ const keys=Object.keys(m.palace);
+ openSheet(`<div class="row between"><h2>Linking images</h2><button class="icon-btn" data-act="close" aria-label="Close">&#10005;</button></div>
+ <div class="card"><p class="small mut">A picture you invented yourself is remembered better than one you were given. Add images to the cards that keep slipping: they show up when you reveal the answer.</p>
+  ${keys.length?keys.map(k=>{const c=C.cards.find(x=>x.id===k);return c?`<div style="margin:10px 0;border-bottom:1px solid var(--line);padding-bottom:8px"><b>${esc(c.f)}</b><div class="small mut">${esc(m.palace[k])}</div><button class="btn sm" data-act="x-palace1" data-id="${k}">Edit</button></div>`:''}).join('')
+  :'<p class="mut">No images yet. Add one from any card, or from the list of cards that keep slipping in Statistics.</p>'}</div>`)}
+
+/* ---- events ---- */
+document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(!t)return;const m=memCfg();switch(t.dataset.act){
+ case'x-memstats':memStatsSheet();break;
+ case'x-memset':memSetSheet();break;
+ case'x-palace':palaceSheet(null);break;
+ case'x-palace1':palaceSheet(t.dataset.id);break;
+ case'x-palsave':{const v=($('#pal-t')||{}).value||'';if(!v.trim()){toast('Write the image first');break}
+  m.palace[t.dataset.id]=v.trim();save();closeSheet();toast('Image saved');render();break}
+ case'x-paldel':delete m.palace[t.dataset.id];save();closeSheet();render();break;
+ case'x-memret':m.ret=+t.dataset.v;save();memSetSheet();toast('Rescheduling from now on');break;
+ case'x-memn':m.newMax=Math.max(0,Math.min(60,m.newMax+ +t.dataset.v));save();memSetSheet();break;
+ case'x-mems':m.sessMax=Math.max(20,Math.min(200,m.sessMax+ +t.dataset.v));save();memSetSheet();break;
+ case'x-memmode':{const k=t.dataset.k;const on=Object.keys(m.modes).filter(x=>m.modes[x]);
+  if(m.modes[k]&&on.length<2){toast('Keep at least one way of asking');break}
+  m.modes[k]=m.modes[k]?0:1;save();memSetSheet();break}
+ case'x-memreset':if(confirm('Put every card back to the start? Your XP and badges stay.')){S.cards={};S.cardNew={};m.log=[];save();ui.cq=null;closeSheet();render();toast('Scheduling reset')}break;
+ case'x-memahead':{const ids=Object.keys(S.cards).filter(id=>S.cards[id].st==='rev').sort((a,b)=>Date.parse(S.cards[a].due)-Date.parse(S.cards[b].due)).slice(0,10);
+  if(!ids.length){toast('Nothing to bring forward');break}ui.cq=ids;ui.cshow=false;ui.cmode=null;render();toast('Reviewing ahead: these count, but early reviews are weaker');break}
+ case'x-ccheck':{const el=$('#c-typed');const typed=el?el.value:'';const c=C.cards.find(x=>x.id===ui.cq[0]);
+  const r=typedScore(typed,c.b);ui.ctyped=typed;
+  const SUG=['Again','Hard','Good'];
+  if(r.pct===null){ui.ctyped=typed;ui.ctypedHTML=`<p class="small mut">This answer is too short to check word by word. Compare it with the real answer and grade yourself.</p>${typed.trim()?`<p class="small mut">You wrote: ${esc(typed)}</p>`:''}`;ui.cshow=true;render();break}
+  ui.ctypedHTML=`<div class="row between wrapx"><b>${r.hit.length} of ${r.hit.length+r.miss.length} key ideas</b><span class="small mut">suggests <b>${SUG[r.sug]}</b></span></div>
+   ${r.hit.length?`<p class="small ok">You had: ${r.hit.map(w=>esc(w)).join(', ')}</p>`:''}
+   ${r.miss.length?`<p class="small">Not in what you wrote: ${r.miss.map(w=>`<span class="miss">${esc(w)}</span>`).join(' ')}</p>`:'<p class="small ok">All the key ideas were there.</p>'}
+   <p class="small mut">This is a rough word match, not a mark. Compare it with the real answer and grade yourself honestly.</p>`;
+  ui.cshow=true;render();break}
+}});
+/* keyboard: never steal keys while typing */
+document.addEventListener('keydown',e=>{
+ if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&e.target&&e.target.id==='c-typed'){
+  e.preventDefault();const b=document.querySelector('[data-act=x-ccheck]');if(b)b.click()}
+});
 
 render();
 try{if('serviceWorker' in navigator&&location.protocol==='https:'&&!/claude/.test(location.hostname))navigator.serviceWorker.register('sw.js').catch(()=>{})}catch(e){}
